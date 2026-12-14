@@ -119,6 +119,33 @@ GIT_INLINE(int) ensure_transport_state(
 	return 0;
 }
 
+/*
+ * Appends the path quoted for the remote shell the way git does it
+ * (`git-upload-pack '/path'`), as some servers like Bitbucket Server only
+ * accept that form, with the characters that the double quotes around the
+ * remote command would leave to the local shell escaped as well.
+ */
+static int append_quoted_path(git_str *out, const char *path)
+{
+	const char *p;
+
+	git_str_putc(out, '\'');
+
+	for (p = path; *p; p++) {
+		if (*p == '\'')
+			git_str_puts(out, "'\\''");
+		else if (*p == '"' || *p == '\\' || *p == '$' || *p == '`') {
+			git_str_putc(out, '\\');
+			git_str_putc(out, *p);
+		} else
+			git_str_putc(out, *p);
+	}
+
+	git_str_putc(out, '\'');
+
+	return git_str_oom(out) ? -1 : 0;
+}
+
 static int get_ssh_cmdline(
 	git_str *out,
 	ssh_exec_subtransport *transport,
@@ -158,15 +185,17 @@ static int get_ssh_cmdline(
 	else if ((error = git_config__get_string_buf(&ssh_cmd, cfg, "core.sshcommand")) < 0 && error != GIT_ENOTFOUND)
 		goto done;
 
-	error = git_str_printf(out, "%s %s %s \"%s%s%s\" \"%s\" \"%s\"",
-		ssh_cmd.size > 0 ? ssh_cmd.ptr : default_ssh_cmd,
-		url->port_specified ? "-p" : "",
-		url->port_specified ? url->port : "",
-		url->username ? url->username : "",
-		url->username ? "@" : "",
-		url->host,
-		command,
-		url->path);
+	if ((error = git_str_printf(out, "%s %s %s \"%s%s%s\" \"%s ",
+			ssh_cmd.size > 0 ? ssh_cmd.ptr : default_ssh_cmd,
+			url->port_specified ? "-p" : "",
+			url->port_specified ? url->port : "",
+			url->username ? url->username : "",
+			url->username ? "@" : "",
+			url->host,
+			command)) < 0 ||
+	    (error = append_quoted_path(out, url->path)) < 0 ||
+	    (error = git_str_putc(out, '"')) < 0)
+		goto done;
 
 done:
 	git_str_dispose(&ssh_cmd);
